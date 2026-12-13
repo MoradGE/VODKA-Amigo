@@ -3,9 +3,10 @@
 # pide la carpeta del juego, aplica el perfil de NVIDIA a vodka.exe, deja los ajustes listos,
 # precompila los shaders y abre el juego. Las siguientes veces solo abre el juego.
 #
-# Ajustes: Xbox Series S, salida 2560x1440, tope 60 fps, DLSS calidad con preset M,
+# Ajustes: Xbox Series S (o Series X con -SeriesX, para graficas de 12 GB o mas), salida 2560x1440, tope 60 fps, DLSS calidad con preset M,
 # generacion de frames 2x, texturas ultra, todos los DLC del juego activados.
 param(
+    [switch]$SeriesX,      # arrancar como Xbox Series X en vez de Series S
     [switch]$NoPlay,       # prepararlo todo sin abrir el juego
     [switch]$SkipShaders,  # no precompilar (el juego los compila al jugar)
     [switch]$ChangeGame    # volver a elegir la carpeta del juego
@@ -27,6 +28,8 @@ $state = Join-Path $app 'amigo'
 $exe = Join-Path $app 'vodka.exe'
 $logs = Join-Path $app 'logs'
 
+if ($SeriesX) { $Console = 'series-x'; $ConsoleName = 'Series X' } else { $Console = 'series-s'; $ConsoleName = 'Series S' }
+
 function Write-Step([string]$text) { Write-Host ''; Write-Host "==> $text" -ForegroundColor Cyan }
 function Write-Note([string]$text) { Write-Host "    $text" -ForegroundColor DarkGray }
 function Read-State([string]$name) {
@@ -37,8 +40,8 @@ function Write-State([string]$name, [string]$value) {
     [IO.File]::WriteAllText((Join-Path $state $name), $value)
 }
 
-$host.UI.RawUI.WindowTitle = "VODKA $Version - GTA VI (Xbox Series S)"
-Write-Host "VODKA $Version para GTA VI - Xbox Series S, 1440p, DLSS calidad (preset M), FG 2x" -ForegroundColor Green
+$host.UI.RawUI.WindowTitle = "VODKA $Version - GTA VI (Xbox $ConsoleName)"
+Write-Host "VODKA $Version para GTA VI - Xbox $ConsoleName, 1440p, DLSS calidad (preset M), FG 2x" -ForegroundColor Green
 New-Item -ItemType Directory -Force $app, $state, $logs | Out-Null
 Get-ChildItem -LiteralPath $root -Recurse -File -Include *.ps1, *.cmd -ErrorAction SilentlyContinue |
     Unblock-File -ErrorAction SilentlyContinue
@@ -49,6 +52,19 @@ if (-not $gpu) {
     Write-Host 'No veo una grafica NVIDIA: este launcher esta pensado para NVIDIA (DLSS).' -ForegroundColor Yellow
 } else {
     Write-Note "Grafica: $($gpu.Name)"
+}
+# Series X reserva bastante mas memoria de video que Series S: con menos de 12 GB, aviso.
+if ($SeriesX) {
+    $vram = $null
+    $smi = Get-Command nvidia-smi.exe -ErrorAction SilentlyContinue
+    if ($smi) {
+        $out = & $smi.Source --query-gpu=memory.total --format=csv,noheader,nounits 2>$null | Select-Object -First 1
+        if ("$out".Trim() -match '^\d+$') { $vram = [int]"$out".Trim() }
+    }
+    if ($vram) { Write-Note "Memoria de video: $vram MB" }
+    if ($vram -and $vram -lt 12000) {
+        Write-Host '    Aviso: Series X pide 12 GB de VRAM o mas; con esta grafica es mejor "Jugar VODKA.cmd" (Series S).' -ForegroundColor Yellow
+    }
 }
 
 # 2. VODKA.
@@ -114,12 +130,13 @@ if ((Read-State 'nvprofile') -ne $exe -and $gpu) {
         Write-Host '    Permiso denegado: se reintentara la proxima vez. El juego funciona igual.' -ForegroundColor Yellow
     }
 }
-# Accesos directos en el Escritorio.
-$lnk = Join-Path ([Environment]::GetFolderPath('Desktop')) 'VODKA GTA VI (Series S).lnk'
+# Acceso directo en el Escritorio para la consola con la que se abre.
+$lnk = Join-Path ([Environment]::GetFolderPath('Desktop')) "VODKA GTA VI ($ConsoleName).lnk"
+$cmd = if ($SeriesX) { 'Jugar VODKA Series X.cmd' } else { 'Jugar VODKA.cmd' }
 if (-not (Test-Path -LiteralPath $lnk)) {
     $sh = New-Object -ComObject WScript.Shell
     $s = $sh.CreateShortcut($lnk)
-    $s.TargetPath = Join-Path $root 'Jugar VODKA.cmd'
+    $s.TargetPath = Join-Path $root $cmd
     $s.WorkingDirectory = $root
     $s.IconLocation = "$exe,0"
     $s.Save()
@@ -143,7 +160,8 @@ New-Item -ItemType Directory -Force $env:LARP_DATA_DIR, $env:LARP_CACHE_DIR | Ou
 Set-Location -LiteralPath $app
 
 # 8. Shaders: la primera vez (y tras cambiar de version) se precompilan todos, unos 30-40 minutos,
-#    para que el juego no vaya a tirones. Si se corta, la proxima vez sigue donde lo dejo.
+#    para que el juego no vaya a tirones. Si se corta, la proxima vez sigue donde lo dejo. Son los
+#    mismos para Series S y Series X (una sola cache): cambiar de consola no repite este paso.
 if (-not $SkipShaders -and (Read-State 'shaders') -ne $Version) {
     Write-Step 'Precompilando shaders (solo la primera vez, unos 30-40 minutos; no cierres esta ventana)'
     $p = Start-Process -FilePath $exe -ArgumentList @('prepare-shaders', "`"$game`"", '--pipelines') -NoNewWindow -Wait -PassThru
@@ -155,9 +173,9 @@ if (-not $SkipShaders -and (Read-State 'shaders') -ne $Version) {
 if ($NoPlay) { Write-Step 'Todo listo.'; return }
 
 # 9. Jugar.
-Write-Step 'Abriendo GTA VI (F10: ajustes; F9: rendimiento). No cierres esta ventana mientras juegas.'
+Write-Step "Abriendo GTA VI como Xbox $ConsoleName (F10: ajustes; F9: rendimiento). No cierres esta ventana mientras juegas."
 $log = Join-Path $logs 'play.log'
-$args_ = @('run', "`"$title`"", '--execute', '--console', 'series-s', '--', '-skipToIIS')
+$args_ = @('run', "`"$title`"", '--execute', '--console', $Console, '--', '-skipToIIS')
 $p = Start-Process -FilePath $exe -ArgumentList $args_ -NoNewWindow -PassThru `
     -RedirectStandardOutput $log -RedirectStandardError "$log.err"
 $null = $p.Handle
